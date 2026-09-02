@@ -215,3 +215,24 @@ mood_data.json
 # Python kesh fayllari
 __pycache__/
 *.pyc
+# Maxfiy muhit o'zgaruvchilari (tokenlar)
+.env
+.env.local
+.env.*.local
+
+# Ma'lumotlar bazasi
+*.db
+*.sqlite3
+bot_database.db
+
+# Python kesh va virtual muhit
+__pycache__/
+*.py[cod]
+*$py.class
+venv/
+.venv/
+env/
+
+# IDE va tahrirlovchi fayllari
+.vscode/
+.idea/
