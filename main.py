@@ -5,56 +5,52 @@ import logging
 from datetime import datetime
 import zoneinfo
 from dotenv import load_dotenv
+load_dotenv()
 
 import calendar
-from datetime import timedelta
-from aiogram.types import FSInputFile
-from excel_reporter import create_monthly_excel_report, get_reward_details
-
+from datetime import timedelta, timezone
 from aiogram import Bot, Dispatcher
-from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton
+from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton, FSInputFile
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
-import aiosqlite
 
 import database as db
+from excel_reporter import create_monthly_excel_report, create_weekly_excel_report, get_reward_details
 from handlers import router
 
-load_dotenv()
 BOT_TOKEN = os.getenv("BOT_TOKEN")
 
 if not BOT_TOKEN:
     sys.exit("XATOLIK: .env faylida BOT_TOKEN topilmadi!")
 
-TASHKENT_TZ = zoneinfo.ZoneInfo("Asia/Tashkent")
+try:
+    TZ_GMT5 = zoneinfo.ZoneInfo("Asia/Tashkent")
+except Exception:
+    TZ_GMT5 = timezone(timedelta(hours=5))
+
+TASHKENT_TZ = TZ_GMT5
 logging.basicConfig(level=logging.INFO)
 
 
 # 1. Aniq vaqtli (Challenge) eslatmalari (Har daqiqada tekshiriladi)
 async def check_challenge_notifications(bot: Bot):
     current_time = datetime.now(TASHKENT_TZ).strftime("%H:%M")
-    async with aiosqlite.connect(db.DB_NAME) as conn:
-        conn.row_factory = aiosqlite.Row
-        cursor = await conn.execute(
-            "SELECT * FROM habits WHERE habit_type = 'challenge' AND check_in_time = ? AND is_active = 1",
-            (current_time,)
-        )
-        challenges = await cursor.fetchall()
-        for ch in challenges:
-            try:
-                kb = InlineKeyboardMarkup(
-                    inline_keyboard=[[
-                        InlineKeyboardButton(text="✅ Ha, bajardim", callback_data=f"check_{ch['id']}_1"),
-                        InlineKeyboardButton(text="❌ Yo'q / Kechikdim", callback_data=f"check_{ch['id']}_0")
-                    ]]
-                )
-                await bot.send_message(
-                    chat_id=ch["user_id"],
-                    text=f"⏰ **Vaqt bo'ldi!**\n\n📌 *{ch['title']}* vazifasini bajardingizmi?",
-                    reply_markup=kb,
-                    parse_mode="Markdown"
-                )
-            except Exception as e:
-                logging.error(f"Xatolik (User: {ch['user_id']}): {e}")
+    challenges = await db.get_active_challenges_by_time(current_time)
+    for ch in challenges:
+        try:
+            kb = InlineKeyboardMarkup(
+                inline_keyboard=[[
+                    InlineKeyboardButton(text="✅ Ha, bajardim", callback_data=f"check_{ch['id']}_1"),
+                    InlineKeyboardButton(text="❌ Yo'q / Kechikdim", callback_data=f"check_{ch['id']}_0")
+                ]]
+            )
+            await bot.send_message(
+                chat_id=ch["user_id"],
+                text=f"⏰ **Vaqt bo'ldi!**\n\n📌 *{ch['title']}* vazifasini bajardingizmi?",
+                reply_markup=kb,
+                parse_mode="Markdown"
+            )
+        except Exception as e:
+            logging.error(f"Xatolik (User: {ch['user_id']}): {e}")
 
 
 # 2. Har kuni soat 22:00 da tasdiqlanmagan skillarni so'rash
@@ -84,6 +80,83 @@ async def send_evening_skill_check(bot: Bot):
         except Exception as e:
             logging.error(f"Xabar yuborishda xatolik (User {h['user_id']}): {e}")
 
+async def check_habit_graduations(bot: Bot):
+    """Har kuni kechki soat 21:55 da muddati to'lgan odatlarni aniqlab, tantanali yakuniy hisobot yuboradi"""
+    graduating_habits = await db.get_graduating_habits()
+    for h in graduating_habits:
+        try:
+            user_id = h["user_id"]
+            stats = await db.get_habit_lifetime_stats(h["id"], user_id)
+            completed = stats["completed_count"] if stats else 0
+            expected = db.get_habit_expected_target(h)
+            percent = min(100.0, round((completed / expected) * 100, 1)) if expected > 0 else 0.0
+            reward_msg = get_reward_details(percent)
+            
+            icon = "⏰" if h["habit_type"] == "challenge" else "⚡"
+            text = (
+                f"🏆 **MAQSAD MUDDATI YAKUNLANDI!**\n\n"
+                f"{icon} **Odat:** {h['title']}\n"
+                f"⏳ **Rejalashtirilgan muddat:** {h['target_days']} kun\n"
+                f"🎯 **Kutilgan reja:** {expected} marta\n"
+                f"✅ **Haqiqiy bajarildi:** {completed} marta\n"
+                f"📈 **Yakuniy samaradorlik:** {percent}%\n\n"
+                f"{reward_msg}\n\n"
+                f"👇 Ushbu odatni yana yangi muddatga davom ettirasizmi yoki muvaffaqiyatli yakunlab arxivlaysizmi?"
+            )
+            
+            kb_grad = kb.make_graduation_keyboard(h["id"], h["target_days"] or 30)
+            await bot.send_message(chat_id=user_id, text=text, reply_markup=kb_grad, parse_mode="Markdown")
+            await db.mark_habit_graduated(h["id"])
+        except Exception as e:
+            logging.error(f"Graduation check error for habit {h['id']}: {e}")
+
+async def send_weekly_reports(bot: Bot):
+    """Har yakshanba soat 22:00 da foydalanuvchilarga haftalik korrelyatsiya hisobotini yuboradi"""
+    now = datetime.now(TASHKENT_TZ)
+    end_date = now.strftime("%Y-%m-%d")
+    start_date = (now - timedelta(days=6)).strftime("%Y-%m-%d")
+    week_label = f"{start_date} - {end_date}"
+
+    users = await db.get_all_users()
+    for u in users:
+        try:
+            weekly_data = await db.get_weekly_correlation_data(u["user_id"], start_date, end_date)
+            if not weekly_data["habits"] and not weekly_data["moods"]:
+                continue
+
+            excel_path, overall_percent = create_weekly_excel_report(u["user_id"], week_label, weekly_data)
+            reward_msg = get_reward_details(overall_percent)
+            
+            top_mood = "Aniqlanmadi"
+            if weekly_data["moods"]:
+                top_m_key = max(weekly_data["moods"], key=weekly_data["moods"].get)
+                mood_titles = {
+                    "mood_high": "⚡ Yuqori energiya",
+                    "mood_focus": "🎯 Fokuslangan",
+                    "mood_neutral": "😐 Oddiy",
+                    "mood_fatigued": "😴 Charchagan",
+                    "mood_low": "😔 Tushkun"
+                }
+                top_mood = mood_titles.get(top_m_key, top_m_key)
+
+            caption = (
+                f"📊 **Haftalik tahlil va korrelyatsiya hisoboti ({week_label}):**\n\n"
+                f"{reward_msg}\n\n"
+                f"🧠 **Haftaning ustun kayfiyati:** {top_mood}\n"
+                f"📈 **Odatlar samaradorligi:** {overall_percent}%\n\n"
+                f"📎 *Barcha ko‘rsatkichlar quyidagi Excel faylda keltirilgan.*"
+            )
+
+            file = FSInputFile(excel_path, filename=f"Haftalik_Hisobot_{end_date}.xlsx")
+            await bot.send_document(
+                chat_id=u["user_id"],
+                document=file,
+                caption=caption,
+                parse_mode="Markdown"
+            )
+        except Exception as e:
+            logging.error(f"Haftalik hisobot xatosi (User {u['user_id']}): {e}")
+
 async def send_monthly_reports(bot: Bot):
     """Har oyning 1-sanasida o'tgan oy uchun Excel hisobot va medallar yuboradi"""
     now = datetime.now(TASHKENT_TZ)
@@ -107,7 +180,7 @@ async def send_monthly_reports(bot: Bot):
                 continue
 
             # Excel yaratish
-            excel_path, overall_percent = create_monthly_excel_report(u["user_id"], month_name, habits_data)
+            excel_path, overall_percent = create_monthly_excel_report(u["user_id"], month_name, habits_data, days_in_month=num_days)
             reward_msg = get_reward_details(overall_percent)
             
             caption = (
@@ -133,13 +206,22 @@ async def main():
     dp = Dispatcher()
     dp.include_router(router)
     
-    scheduler = AsyncIOScheduler(timezone="Asia/Tashkent")
+    scheduler = AsyncIOScheduler(timezone=TZ_GMT5)
     
     # Har daqiqada Challenge vaqtlarini tekshirish
     scheduler.add_job(check_challenge_notifications, "cron", second=0, args=[bot])
     
+    # Har kuni kechki soat 21:55 da muddati to'lgan odatlarni tekshirish va tantanali hisobot yuborish
+    scheduler.add_job(check_habit_graduations, "cron", hour=21, minute=55, args=[bot])
+
     # Har kuni kechki soat 22:00 da bajarilmagan skillarni so'rash
     scheduler.add_job(send_evening_skill_check, "cron", hour=22, minute=0, args=[bot])
+
+    # Har yakshanba soat 22:00 da haftalik korrelyatsiya hisoboti
+    scheduler.add_job(send_weekly_reports, "cron", day_of_week="sun", hour=22, minute=0, args=[bot])
+
+    # Har oyning 1-sanasida ertalab soat 09:00 da oylik hisobot va natijalarni yuborish
+    scheduler.add_job(send_monthly_reports, "cron", day=1, hour=9, minute=0, args=[bot])
     
     scheduler.start()
     
