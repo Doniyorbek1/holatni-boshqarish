@@ -1,11 +1,13 @@
 from aiogram.types import ReplyKeyboardMarkup, KeyboardButton, InlineKeyboardMarkup, InlineKeyboardButton
 
+import database as db
+
 # Asosiy menyu (Faqat eng muhim kundalik amallar)
 main_menu = ReplyKeyboardMarkup(
     keyboard=[
         [KeyboardButton(text="⚡ Kayfiyatni belgilash"), KeyboardButton(text="⏱ Fokus rejimi")],
         [KeyboardButton(text="🌙 Kunlik hisobot (Check-in)"), KeyboardButton(text="📊 Statistika (Tracker)")],
-        [KeyboardButton(text="⚙️ Sozlamalar")]
+        [KeyboardButton(text="👥 Guruh challenge"), KeyboardButton(text="⚙️ Sozlamalar")]
     ],
     resize_keyboard=True
 )
@@ -36,7 +38,9 @@ frequency_kb = InlineKeyboardMarkup(
         [InlineKeyboardButton(text="🔀 Kun ora (1 kun tashlab)", callback_data="freq_alternate")],
         [InlineKeyboardButton(text="📅 Toq kunlar (Dush-Chor-Juma)", callback_data="freq_odd_days")],
         [InlineKeyboardButton(text="📅 Juft kunlar (Sesh-Pay-Shan)", callback_data="freq_even_days")],
-        [InlineKeyboardButton(text="🗓 Haftada 1 kun (Yakshanba)", callback_data="freq_once_week")]
+        [InlineKeyboardButton(text="🗓 Haftada 1 kun (Yakshanba)", callback_data="freq_once_week")],
+        [InlineKeyboardButton(text="✅ Kunlarni o'zim tanlayman", callback_data="freq_pick_days")],
+        [InlineKeyboardButton(text="🔢 Haftada N marta (istalgan kuni)", callback_data="freq_pick_weekly")]
     ]
 )
 
@@ -79,11 +83,22 @@ skip_link_kb = InlineKeyboardMarkup(
 def make_settings_keyboard(is_admin=False):
     buttons = [
         [InlineKeyboardButton(text="➕ Yangi odat qo'shish", callback_data="settings_add_habit")],
-        [InlineKeyboardButton(text="📋 Odatlarni boshqarish & tahrirlash", callback_data="settings_manage_habits")]
+        [InlineKeyboardButton(text="📋 Odatlarni boshqarish & tahrirlash", callback_data="settings_manage_habits")],
+        [InlineKeyboardButton(text="🌅 Ertalabki so'rov vaqti", callback_data="settings_morning")],
+        [InlineKeyboardButton(text="❄️ Streak muzlatish", callback_data="settings_freeze")],
+        [InlineKeyboardButton(text="✉️ Taklif yoki shikoyat yozish", callback_data="feedback_start")]
     ]
     if is_admin:
         # Faqat admin uchun maxsus buyruqlar va test vositalari:
         buttons.extend([
+            [
+                InlineKeyboardButton(text="📈 Analitika", callback_data="admin_analytics"),
+                InlineKeyboardButton(text="✉️ Fikrlar", callback_data="admin_feedbacks")
+            ],
+            [
+                InlineKeyboardButton(text="📝 Maslahatlar", callback_data="admin_advice"),
+                InlineKeyboardButton(text="📚 Odat shablonlari", callback_data="admin_templates")
+            ],
             [InlineKeyboardButton(text="👥 Foydalanuvchilar soni & Statistika", callback_data="admin_cmd_stats")],
             [
                 InlineKeyboardButton(text="📈 Haftalik Excel test", callback_data="admin_test_weekly"),
@@ -123,6 +138,7 @@ def make_edit_habit_options_kb(habit):
         buttons.append([InlineKeyboardButton(text="🔗 Havolani yangilash", callback_data=f"edithabit_url_{habit_id}")])
     
     buttons.append([InlineKeyboardButton(text="⏳ Muddatni o'zgartirish", callback_data=f"edithabit_days_{habit_id}")])
+    buttons.append([InlineKeyboardButton(text="🗓 Kalendar (13 hafta)", callback_data=f"heatmap_{habit_id}")])
     buttons.append([InlineKeyboardButton(text="🗑 Safdan chiqarish (O'chirish)", callback_data=f"deletehabit_{habit_id}")])
     buttons.append([InlineKeyboardButton(text="🔙 Odatlar ro'yxatiga qaytish", callback_data="settings_manage_habits")])
     return InlineKeyboardMarkup(inline_keyboard=buttons)
@@ -136,6 +152,8 @@ def make_frequency_edit_kb(habit_id):
             [InlineKeyboardButton(text="📅 Toq kunlar (D-Ch-J)", callback_data=f"setfreq_{habit_id}_odd_days")],
             [InlineKeyboardButton(text="📅 Juft kunlar (S-P-Sh)", callback_data=f"setfreq_{habit_id}_even_days")],
             [InlineKeyboardButton(text="🗓 Haftada 1 kun", callback_data=f"setfreq_{habit_id}_once_week")],
+            [InlineKeyboardButton(text="✅ Kunlarni o'zim tanlayman", callback_data=f"setfreqpick_days_{habit_id}")],
+            [InlineKeyboardButton(text="🔢 Haftada N marta", callback_data=f"setfreqpick_weekly_{habit_id}")],
             [InlineKeyboardButton(text="🔙 Ortga", callback_data=f"managehabit_{habit_id}")]
         ]
     )
@@ -153,6 +171,48 @@ def make_energy_edit_kb(habit_id):
         ]
     )
 
+# Hafta kunlarini tanlash (bir nechtasini belgilab, "Tayyor" bosiladi)
+WEEKDAY_SHORT = ["Du", "Se", "Ch", "Pa", "Ju", "Sh", "Ya"]
+
+FREQUENCY_NAMES = {
+    "every_day": "🔄 Har kuni",
+    "alternate": "🔀 Kun ora",
+    "odd_days": "📅 Toq kunlar (D-Ch-J)",
+    "even_days": "📅 Juft kunlar (S-P-Sh)",
+    "once_week": "🗓 Haftada 1 kun"
+}
+
+def frequency_label(freq) -> str:
+    """Chastotaning o'qiladigan nomi (yangi turlar bilan birga)."""
+    freq = freq or "every_day"
+    n = db.weekly_n(freq)
+    if n:
+        return f"🔢 Haftada {n} marta"
+    days = db.custom_days(freq)
+    if days is not None:
+        return "🗓 " + ", ".join(WEEKDAY_SHORT[i] for i in sorted(days))
+    return FREQUENCY_NAMES.get(freq, "🔄 Har kuni")
+
+def make_weekday_picker(selected):
+    sel = set(selected or ())
+    def btn(i):
+        mark = "✅" if i in sel else "▫️"
+        return InlineKeyboardButton(text=f"{mark} {WEEKDAY_SHORT[i]}", callback_data=f"wd_{i}")
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [btn(i) for i in range(0, 4)],
+        [btn(i) for i in range(4, 7)],
+        [InlineKeyboardButton(text="✔️ Tayyor", callback_data="wd_done")],
+        [InlineKeyboardButton(text="🔙 Ortga", callback_data="wd_back")],
+    ])
+
+# "Haftada N marta" — N ni tanlash
+def make_weekly_n_picker():
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text=f"{n} marta", callback_data=f"wn_{n}") for n in (1, 2, 3)],
+        [InlineKeyboardButton(text=f"{n} marta", callback_data=f"wn_{n}") for n in (4, 5, 6)],
+        [InlineKeyboardButton(text="🔙 Ortga", callback_data="wn_back")],
+    ])
+
 # Fokus rejimi vaqt tanlash menyusi
 focus_menu_kb = InlineKeyboardMarkup(
     inline_keyboard=[
@@ -163,30 +223,61 @@ focus_menu_kb = InlineKeyboardMarkup(
     ]
 )
 
-def make_active_focus_kb(session_id):
-    return InlineKeyboardMarkup(
-        inline_keyboard=[
-            [InlineKeyboardButton(text="🛑 Fokusni to'xtatish", callback_data=f"focus_stop_{session_id}")]
-        ]
-    )
 
 # Kayfiyatga mos skillarni inline tugma qilib chiqarish
-def make_mood_skills_keyboard(skills_list):
+# exact — hozirgi energiyaga aynan mos, lighter — yengilroq (energiya zinapoyasida pastroq) ko'nikmalar
+def make_mood_skills_keyboard(exact, lighter=(), limit=8):
     buttons = []
-    for s in skills_list:
-        btn_text = f"🎯 {s['title']}"
-        buttons.append([InlineKeyboardButton(text=btn_text, callback_data=f"skillview_{s['id']}")])
+    for s in list(exact)[:limit]:
+        buttons.append([InlineKeyboardButton(text=f"🎯 {s['title']}", callback_data=f"skillview_{s['id']}")])
+    for s in list(lighter)[:max(0, limit - len(buttons))]:
+        buttons.append([InlineKeyboardButton(text=f"🌿 {s['title']}", callback_data=f"skillview_{s['id']}")])
+    buttons.append([InlineKeyboardButton(text="🔙 Boshqa kayfiyat tanlash", callback_data="back_to_mood")])
     return InlineKeyboardMarkup(inline_keyboard=buttons)
 
+# Ertalabki so'rov sozlamalari
+def make_morning_settings_kb(enabled: bool):
+    rows = [[InlineKeyboardButton(text="⏰ Vaqtni o'zgartirish", callback_data="morning_set")]]
+    if enabled:
+        rows.append([InlineKeyboardButton(text="🔕 O'chirish", callback_data="morning_off")])
+    else:
+        rows.append([InlineKeyboardButton(text="🔔 Yoqish (08:00)", callback_data="morning_on")])
+    rows.append([InlineKeyboardButton(text="🔙 Sozlamalarga qaytish", callback_data="back_to_settings")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+# Belgilash tugmalari (barcha joyda bitta funksiya).
+# callback_data: check_{habit_id}_{status}_{YYYYMMDD}
+#   status: 1 = to'liq bajarildi, 2 = mikro versiya bajarildi, 0 = bajarilmadi
+# Sana tugmaning o'zida saqlanadi: kechagi 22:00 xabaridagi tugma yarim tundan keyin bosilsa ham KECHAGA yoziladi.
+def make_check_kb(habit_id, log_date: str, done_text="✅ Bajardim", fail_text="❌ Bajarmadim", snooze=False):
+    d = log_date.replace("-", "")
+    rows = [
+        [
+            InlineKeyboardButton(text=done_text, callback_data=f"check_{habit_id}_1_{d}"),
+            InlineKeyboardButton(text="🟡 Mikro (5 daq)", callback_data=f"check_{habit_id}_2_{d}")
+        ],
+        [InlineKeyboardButton(text=fail_text, callback_data=f"check_{habit_id}_0_{d}")]
+    ]
+    if snooze:
+        rows[1].append(InlineKeyboardButton(text="⏰ 30 daq keyin", callback_data=f"snooze_{habit_id}_{d}"))
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
 # Tanlangan bitta skillning ichki menyusi
-def make_skill_card_keyboard(habit, streak=0):
+def make_skill_card_keyboard(habit, streak=0, today_str: str = None):
     buttons = []
     if habit["resource_url"]:
         buttons.append([InlineKeyboardButton(text="🌐 Saytga / Kursga o'tish", url=habit["resource_url"])])
         
-    streak_label = f" (🔥 {streak} kun)" if streak > 0 else ""
-    buttons.append([InlineKeyboardButton(text=f"✅ Bugun bajardim{streak_label}", callback_data=f"check_{habit['id']}_1")])
-    buttons.append([InlineKeyboardButton(text="✏️ Tahrirlash / Sozlash", callback_data=f"managehabit_{habit['id']}")])
+    d = (today_str or "").replace("-", "")
+    streak_label = f" (🔥 {streak})" if streak > 0 else ""
+    buttons.append([
+        InlineKeyboardButton(text=f"✅ Bugun bajardim{streak_label}", callback_data=f"check_{habit['id']}_1_{d}"),
+        InlineKeyboardButton(text="🟡 Mikro", callback_data=f"check_{habit['id']}_2_{d}")
+    ])
+    buttons.append([
+        InlineKeyboardButton(text="🗓 Kalendar", callback_data=f"heatmap_{habit['id']}"),
+        InlineKeyboardButton(text="✏️ Tahrirlash", callback_data=f"managehabit_{habit['id']}")
+    ])
     buttons.append([InlineKeyboardButton(text="🔙 Kayfiyatlarga qaytish", callback_data="back_to_mood")])
     return InlineKeyboardMarkup(inline_keyboard=buttons)
 

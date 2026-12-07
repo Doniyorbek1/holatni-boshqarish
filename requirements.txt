@@ -1,6 +1,14 @@
-aiogram>=3.4.0
+# Telegram bot freymvorki (aiogram 4 chiqsa API o'zgaradi, shuning uchun 3.x da qolamiz)
+aiogram>=3.4.0,<4
+# Asinxron SQLite
 aiosqlite>=0.20.0
-apscheduler>=3.10.4
+# Rejalashtirilgan vazifalar (APScheduler 4 da AsyncIOScheduler yo'q)
+apscheduler>=3.10.4,<4
+# .env faylini o'qish
 python-dotenv>=1.0.1
+# Excel hisobotlar
 openpyxl>=3.1.2
+# Kalendar-heatmap rasmi
+Pillow>=10.1
+# Vaqt zonalari (Windows'da Asia/Tashkent uchun kerak)
 tzdata>=2024.1

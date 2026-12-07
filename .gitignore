@@ -236,3 +236,9 @@ env/
 # IDE va tahrirlovchi fayllari
 .vscode/
 .idea/
+
+# Bot tomonidan yaratiladigan hisobotlar (shaxsiy ma'lumot) va macOS fayllari
+reports/
+.DS_Store
+# Claude ilovasi yuborgan fayllar (namuna rasmlar va h.k.)
+Claude outputs/
